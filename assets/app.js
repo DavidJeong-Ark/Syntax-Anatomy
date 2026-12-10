@@ -4,15 +4,41 @@
   const jsGuardEl = document.getElementById('jsGuard');
   if (jsGuardEl) jsGuardEl.remove();
 
-  // Detect Hub Mode vs Standalone Single-Chapter Mode
+  // Detect Mode: Hub vs Dedicated Locked Chapter (/ch01/) vs Standalone Single-Chapter HTML
   const hubManifestEl = document.getElementById('hub-manifest');
+  const lockedCfgEl = document.getElementById('locked-chapter-config');
   const singleDataEl = document.getElementById('chapter-data');
   const IS_HUB = !!hubManifestEl;
+  const LOCKED_CFG = lockedCfgEl ? JSON.parse(lockedCfgEl.textContent) : null;
   const MANIFEST = IS_HUB ? JSON.parse(hubManifestEl.textContent) : null;
   const CHAPTER_CACHE = {};
 
+  function resolveQueryOnlySlug() {
+    if (!IS_HUB || !MANIFEST) return null;
+    try {
+      const q = new URLSearchParams(window.location.search).get('only') || new URLSearchParams(window.location.search).get('lock');
+      if (!q) return null;
+      const clean = q.trim().toLowerCase();
+      const flat = MANIFEST.volumes.flatMap((v) => v.chapters);
+      const bySlug = flat.find((c) => c.slug.toLowerCase() === clean);
+      if (bySlug) return bySlug.slug;
+      const m = clean.match(/^(?:ch)?(\d{1,2})$/);
+      if (m) {
+        const code = 'Ch.' + String(+m[1]).padStart(2, '0');
+        const byNum = flat.find((c) => c.chapter_code === code);
+        if (byNum) return byNum.slug;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  const LOCKED_SLUG = LOCKED_CFG ? LOCKED_CFG.slug : resolveQueryOnlySlug();
+  const IS_LOCKED = !!(LOCKED_CFG || LOCKED_SLUG || singleDataEl);
+
   let DATA = singleDataEl ? JSON.parse(singleDataEl.textContent) : null;
-  let CURRENT_SLUG = DATA ? `${DATA.volume_key}_ch${DATA.chapter_code.replace(/\D+/g, '').padStart(2, '0')}` : null;
+  let CURRENT_SLUG = LOCKED_CFG
+    ? LOCKED_CFG.slug
+    : (DATA ? `${DATA.volume_key}_ch${DATA.chapter_code.replace(/\D+/g, '').padStart(2, '0')}` : null);
 
   // =========================================================================
   // 1. PERSISTENT STATE (Hub Prefs + Per-Chapter Progress in localStorage)
@@ -147,7 +173,50 @@
     eye: '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
     clock: '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
     reset: '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>',
+    link: '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
   };
+
+  function getLockedShareUrl(chapterCode, viewHash = '') {
+    const num = String(chapterCode || '01').replace(/\D+/g, '').padStart(2, '0');
+    const cleanBase = window.location.href.split('#')[0].split('?')[0].replace(/\/index\.html$/i, '/');
+    const baseDir = cleanBase.endsWith('/') ? cleanBase : (cleanBase + '/');
+    const url = new URL(`ch${num}/`, baseDir).href;
+    return viewHash ? `${url}#${viewHash}` : url;
+  }
+
+  function copyWithFeedback(text, btn, copiedLabel = '복사됨') {
+    const done = () => {
+      const prev = btn.dataset.origHtml || btn.innerHTML;
+      btn.dataset.origHtml = prev;
+      btn.classList.add('is-copied');
+      btn.innerHTML = `${ICO.check} ${copiedLabel}`;
+      clearTimeout(btn._copyTimer);
+      btn._copyTimer = setTimeout(() => {
+        btn.classList.remove('is-copied');
+        btn.innerHTML = prev;
+      }, 1800);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+    } else {
+      fallbackCopy(text, done);
+    }
+  }
+
+  function fallbackCopy(text, onDone) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      if (onDone) onDone();
+    } catch (e) {}
+  }
 
   // =========================================================================
   // 3. OFFICIAL BOOK + PPTX 4-COLOR SCAN METADATA (100% IDENTICAL)
@@ -411,8 +480,16 @@
     const brandBtn = document.getElementById('brandHomeBtn');
     const brandMeta = document.getElementById('brandMeta');
 
-    if (!IS_HUB) {
+    if (!IS_HUB || IS_LOCKED) {
+      if (backBtn) backBtn.hidden = true;
+      if (swWrap) swWrap.hidden = true;
       if (chNav) chNav.hidden = false;
+      if (brandBtn) brandBtn.hidden = false;
+      if (DATA) {
+        applyVolumeTheme(DATA.volume_key);
+        if (brandMeta) brandMeta.textContent = `${DATA.volume_key.replace('eng_', '').toUpperCase()} · ${DATA.chapter_code.toUpperCase()}`;
+        document.title = `${DATA.chapter_code} ${DATA.chapter_title} · 문장의 질서`;
+      }
       return;
     }
 
@@ -443,8 +520,9 @@
   async function openChapter(slug, targetView = 'home', pushHash = true) {
     TTS.stop();
     stopPracticeTimer();
+    if (IS_LOCKED && LOCKED_SLUG) slug = LOCKED_SLUG;
     const meta = findChapterMetaBySlug(slug);
-    if (!meta) { openHub(hubMeta.selectedVol, pushHash); return; }
+    if (!meta) { if (!IS_LOCKED) openHub(hubMeta.selectedVol, pushHash); return; }
 
     const needSwitch = slug !== CURRENT_SLUG || !DATA;
     if (needSwitch) {
@@ -487,6 +565,7 @@
   }
 
   function openHub(volKey, pushHash = true) {
+    if (IS_LOCKED) { navigate('home', pushHash); return; }
     TTS.stop();
     stopPracticeTimer();
     if (volKey && VOL_PALETTES[volKey]) {
@@ -525,7 +604,7 @@
     showOnlySection(view);
     syncChromeForContext();
 
-    if (IS_HUB && CURRENT_SLUG) {
+    if (IS_HUB && !IS_LOCKED && CURRENT_SLUG) {
       hubMeta.lastSlug = CURRENT_SLUG;
       hubMeta.lastView = view;
       persistHubMeta();
@@ -633,7 +712,10 @@
             <article class="hub-ch-card ${isRecent ? 'is-recent' : ''}">
               <div class="hub-ch-head">
                 <span class="hub-ch-code">${esc(ch.chapter_code)}</span>
-                <span class="hub-ch-pct ${cp > 0 ? 'has-prog' : ''}">${cp > 0 ? `진도 ${cp}%` : '학습 전'}</span>
+                <div class="hub-ch-head-right">
+                  <button type="button" class="hub-copy-btn" data-copy-ch="${esc(ch.chapter_code)}" title="학생에게 이 챕터만 보이도록 단독 링크 복사">${ICO.link} 학생 링크</button>
+                  <span class="hub-ch-pct ${cp > 0 ? 'has-prog' : ''}">${cp > 0 ? `진도 ${cp}%` : '학습 전'}</span>
+                </div>
               </div>
               <h3 class="hub-ch-title">${esc(ch.chapter_title)}</h3>
               <div class="hub-ch-meta">테마 ${ch.themes} · 구문 ${ch.syntax_sentences}문장 · 어휘 ${ch.words} · 실전 ${ch.problems}문항</div>
@@ -661,6 +743,13 @@
 
     el.querySelectorAll('[data-open-ch]').forEach((btn) => {
       btn.addEventListener('click', () => openChapter(btn.dataset.openCh, btn.dataset.openView));
+    });
+
+    el.querySelectorAll('[data-copy-ch]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        copyWithFeedback(getLockedShareUrl(btn.dataset.copyCh), btn, '링크 복사됨');
+      });
     });
   }
 
@@ -698,6 +787,19 @@
           <div class="hero-stat"><b>${pTotal}</b><span>본편·누적·미니테스트</span></div>
         </div>
       </article>
+
+      ${IS_HUB && !IS_LOCKED ? `
+        <div class="teacher-share-bar" aria-label="학생 단독 배포 링크 복사">
+          <div class="teacher-share-text">
+            <span class="teacher-share-badge">단독 공유</span>
+            <span>학생에게 <strong>${esc(DATA.chapter_code)}</strong>만 보이게 공유 (타 챕터·허브 이동 버튼 숨김)</span>
+          </div>
+          <div class="teacher-share-actions">
+            <button type="button" class="btn btn-sm" id="copyLockedChBtn">${ICO.link} 이 강 단독 링크 복사</button>
+            <button type="button" class="btn btn-sm" id="copyLockedSyntaxBtn">${ICO.link} 구문 분석실 바로가기 복사</button>
+          </div>
+        </div>
+      ` : ''}
 
       <section class="rulebook-card" aria-label="STEP 0 행동강령 및 4색 컬러 스캔 약속">
         <div class="rulebook-top">
@@ -801,6 +903,11 @@
     el.querySelectorAll('[data-go]').forEach((btn) => {
       btn.addEventListener('click', () => navigate(btn.dataset.go));
     });
+
+    const cpAll = document.getElementById('copyLockedChBtn');
+    if (cpAll) cpAll.addEventListener('click', () => copyWithFeedback(getLockedShareUrl(DATA.chapter_code), cpAll, '단독 링크 복사됨'));
+    const cpSyn = document.getElementById('copyLockedSyntaxBtn');
+    if (cpSyn) cpSyn.addEventListener('click', () => copyWithFeedback(getLockedShareUrl(DATA.chapter_code, 'syntax'), cpSyn, '구문 링크 복사됨'));
   }
 
   // =========================================================================
@@ -2609,8 +2716,55 @@
     }
   });
 
+  async function loadDedicatedLockedChapter() {
+    if (!LOCKED_CFG) return false;
+    applyVolumeTheme(LOCKED_CFG.volume_key || 'eng_vol1');
+    const raw = location.hash.replace(/^#/, '').trim().toLowerCase();
+    const valid = ['home', 'concept', 'syntax', 'vocab', 'practice'];
+    const target = valid.includes(raw) ? raw : 'home';
+    showOnlySection(target);
+    const sec = document.getElementById('view-' + target);
+    if (sec) sec.innerHTML = `<div class="hub-loading">${esc(LOCKED_CFG.chapter_code)} ${esc(LOCKED_CFG.chapter_title)} 불러오는 중…</div>`;
+    try {
+      const res = await fetch(LOCKED_CFG.data_url);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      DATA = await res.json();
+      CURRENT_SLUG = LOCKED_CFG.slug;
+      loadChapterSaved(CURRENT_SLUG);
+      resetAllChapterUIState();
+      applyVolumeTheme(DATA.volume_key);
+      navigate(target, false);
+      return true;
+    } catch (err) {
+      if (sec) {
+        sec.innerHTML = `
+          <div class="editorial-card" style="max-width:620px;margin:32px auto;text-align:center">
+            <h2 class="concept-h2">단원 데이터를 불러올 수 없습니다</h2>
+            <p style="color:var(--ink-2)">네트워크 연결을 확인하신 뒤 페이지를 새로고침해 주세요.</p>
+          </div>`;
+      }
+      return false;
+    }
+  }
+
   function routeFromHash() {
     const raw = location.hash.replace(/^#/, '').trim();
+    if (LOCKED_CFG) {
+      const valid = ['home', 'concept', 'syntax', 'vocab', 'practice'];
+      const target = valid.includes(raw.toLowerCase()) ? raw.toLowerCase() : 'home';
+      if (DATA) navigate(target, false);
+      else loadDedicatedLockedChapter();
+      return;
+    }
+
+    if (IS_HUB && IS_LOCKED && LOCKED_SLUG) {
+      const valid = ['home', 'concept', 'syntax', 'vocab', 'practice'];
+      const mSub = raw.match(/^(?:ch\d{1,2}\/)?(home|concept|syntax|vocab|practice)$/i);
+      const target = mSub && valid.includes(mSub[1].toLowerCase()) ? mSub[1].toLowerCase() : 'home';
+      openChapter(LOCKED_SLUG, target, false);
+      return;
+    }
+
     if (!IS_HUB) {
       const target = ['home', 'concept', 'syntax', 'vocab', 'practice'].includes(raw) ? raw : 'home';
       navigate(target, false);
@@ -2636,7 +2790,7 @@
   if (IS_HUB) {
     // Populate chapter switcher dropdown grouped by Volume
     const sel = document.getElementById('chSelect');
-    if (sel) {
+    if (sel && !IS_LOCKED) {
       sel.innerHTML = MANIFEST.volumes.map((v) => `
         <optgroup label="${esc(v.title)}">
           ${v.chapters.map((c) => `<option value="${esc(c.slug)}">${esc(c.chapter_code)} ${esc(c.chapter_title)}</option>`).join('')}
@@ -2646,23 +2800,26 @@
     }
 
     const backBtn = document.getElementById('backToHubBtn');
-    if (backBtn) backBtn.addEventListener('click', () => openHub(DATA ? DATA.volume_key : hubMeta.selectedVol));
+    if (backBtn && !IS_LOCKED) backBtn.addEventListener('click', () => openHub(DATA ? DATA.volume_key : hubMeta.selectedVol));
 
     const prevCh = document.getElementById('prevChBtn');
     const nextCh = document.getElementById('nextChBtn');
-    if (prevCh) prevCh.addEventListener('click', () => {
+    if (prevCh && !IS_LOCKED) prevCh.addEventListener('click', () => {
       const flat = getFlatChapters();
       const idx = flat.findIndex((c) => c.slug === CURRENT_SLUG);
       if (idx > 0) openChapter(flat[idx - 1].slug, state.view === 'hub' ? 'home' : state.view);
     });
-    if (nextCh) nextCh.addEventListener('click', () => {
+    if (nextCh && !IS_LOCKED) nextCh.addEventListener('click', () => {
       const flat = getFlatChapters();
       const idx = flat.findIndex((c) => c.slug === CURRENT_SLUG);
       if (idx >= 0 && idx < flat.length - 1) openChapter(flat[idx + 1].slug, state.view === 'hub' ? 'home' : state.view);
     });
 
     const brandBtn = document.getElementById('brandHomeBtn');
-    if (brandBtn) brandBtn.addEventListener('click', () => openHub(hubMeta.selectedVol));
+    if (brandBtn) brandBtn.addEventListener('click', () => IS_LOCKED ? navigate('home') : openHub(hubMeta.selectedVol));
+  } else if (LOCKED_CFG) {
+    const brandBtn = document.getElementById('brandHomeBtn');
+    if (brandBtn) brandBtn.addEventListener('click', () => navigate('home'));
   } else if (DATA) {
     loadChapterSaved(CURRENT_SLUG);
     applyVolumeTheme(DATA.volume_key);
